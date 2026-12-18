@@ -1975,10 +1975,9 @@ Function SetVisibilitySceneGraphImpl(bool abOpen) native
 ; --- ORGASM FX                                       --- ;
 ; ------------------------------------------------------- ;
 
+; Runs even with "Apply Cum Effects" off: that toggle only covers the overlay texture, while mods
+; that track who came where (pregnancy, swallowing, ...) rely on the SexLabApplyCumFX event.
 Function InitCumFX(Actor SourceRef)
-	If (!Config.UseCum)
-		return
-	EndIf
 	int i = 0
 	While (i < _Positions.Length)
 		Actor TargetRef = _Positions[i]
@@ -2023,7 +2022,9 @@ Function ApplyCumFX(Actor SourceRef, Actor TargetRef)
 		aiType = ActorLib.FX_ORAL
 	EndIf
 	If (aiType != -2)
-		ActorLib.AddCumFx(TargetRef, aiType)
+		If (Config.UseCum)
+			ActorLib.AddCumFx(TargetRef, aiType)
+		EndIf
 		Int handle = ModEvent.Create("SexLabApplyCumFX")
 		If (handle)
 			ModEvent.PushForm(handle, TargetRef)
