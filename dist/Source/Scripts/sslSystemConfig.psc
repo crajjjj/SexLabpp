@@ -710,7 +710,11 @@ Event OnKeyDown(int keyCode)
   ElseIf (keyCode == ToggleFreeCamera)
     SexLabUtil.ToggleFreeCamera()
   ElseIf (keyCode == TargetActor && !_ActiveControl)
-    SetTargetActor(_CrosshairRef, true)
+    Actor akTarget = _CrosshairRef
+    If (!akTarget)
+      akTarget = FindNearestSceneActor()
+    EndIf
+    SetTargetActor(akTarget, true)
   ElseIf (keyCode == ToggleThreadControl)
     ToggleThreadControl()
   EndIf
@@ -724,6 +728,35 @@ Function SetTargetActor(Actor akActor = None, bool abThreadControl = false)
   If (abThreadControl)
     ToggleThreadControl()
   EndIf
+EndFunction
+
+; The scene lock detaches an actor's character controller from the physics world, so the crosshair
+; cannot pick a scene actor. With nothing under the crosshair, the target hotkey takes the closest
+; NPC of a running NPC-only scene instead.
+Actor Function FindNearestSceneActor()
+  Actor PlayerRef = Game.GetPlayer()
+  Actor nearest = None
+  float nearestDist = 1000.0
+  sslThreadController[] threads = ThreadSlots.Threads
+  int i = 0
+  While (i < threads.Length)
+    If (threads[i].GetStatus() == threads[i].STATUS_INSCENE && !threads[i].HasPlayer())
+      Actor[] members = threads[i].GetPositions()
+      int n = 0
+      While (n < members.Length)
+        If (members[n])
+          float dist = PlayerRef.GetDistance(members[n])
+          If (dist < nearestDist)
+            nearestDist = dist
+            nearest = members[n]
+          EndIf
+        EndIf
+        n += 1
+      EndWhile
+    EndIf
+    i += 1
+  EndWhile
+  return nearest
 EndFunction
 
 Function ToggleThreadControl()
@@ -1367,7 +1400,7 @@ EndFunction
 ; ----------------------------------------------- ;
 
 int Property VRIK_FPP_HMD   = 0 AutoReadOnly   ; 1st Person [Headset Locked to Body]
-int Property VRIK_FPP_FREE  = 1 AutoReadOnly   ; 1st Person [Headset Unlocked]
+int Property VRIK_FPP_FREE  = 1 AutoReadOnly   ; 1st Person [Headset Locked to Body]
 int Property VRIK_TPP_FREE  = 2 AutoReadOnly   ; 3rd Person [Headset Unlocked]
 
 bool _bLockHeight
@@ -1381,6 +1414,9 @@ float _fLockHmdDistance
 float _fLockHmdTolerance
 float _fLockHmdSpeed
 bool _bAnimatingVR
+bool _bRepositionVRIK
+float _fVRFastAlignUntil
+bool _bPlayerCollisionBeforeVR
 bool _bComfortSneakBeforeAnimation
 SoundCategory _AudioCategoryFST
 SoundCategory _AudioCategoryNPCFST
@@ -1403,24 +1439,19 @@ Function RefreshConfigsVRIK(bool abOverrideConfig=false, int aiPOVMode=-1, \
   _fHeightAdjSpeed = HeightAdjustSpeed
   _fDistNearClip = DistanceNearClip
   ; Mode Dependent
-  If (VR_1st_HMD)
+  If (VR_1st_HMD || VR_1st_FREE)
     _bLockHeight = true
     _iLockHmdToBody = 1
-    _bTrackHead = TrackHead
-    _iTrackHands = TrackHands
+    _bTrackHead = false
     _fDistHideHead = DistanceHideHead
     _fLockHmdDistance = LockHmdDistance
     _fLockHmdTolerance = LockHmdTolerance
     _fLockHmdSpeed = LockHmdSpeed
-  ElseIf (VR_1st_FREE)
-    _bLockHeight = true
-    _iLockHmdToBody = 0
-    _bTrackHead = false
-    _iTrackHands = 0
-    _fDistHideHead = DistanceHideHead
-    _fLockHmdDistance = 0.0
-    _fLockHmdTolerance = 0.0
-    _fLockHmdSpeed = 150.0
+    If (VR_1st_HMD)
+      _iTrackHands = TrackHands
+    Else
+      _iTrackHands = 0
+    EndIf
   ElseIf (VR_3rd_FREE)
     _bLockHeight = LockHeight
     _iLockHmdToBody = 0
@@ -1472,16 +1503,26 @@ Function ApplyConfigsVRIK(bool abEnabled)
   If (!HasVRIK)
     return
   EndIf
+  UnregisterForUpdate()
+  _fVRFastAlignUntil = 0.0
   If (!abEnabled)
+    If (_bAnimatingVR)
+      Utility.SetIniBool("bDisablePlayerCollision:Havok", _bPlayerCollisionBeforeVR)
+    EndIf
+    _bAnimatingVR = false
+    _bRepositionVRIK = false
     VRIK.VrikRestoreSettings()
     If (wasAnimating)
       Utility.SetIniBool("bComfortSneak:VR", _bComfortSneakBeforeAnimation)
     EndIf
-    _bAnimatingVR = false
     _AudioCategoryFST.Unmute()
     _AudioCategoryNPCFST.Unmute()
     return
   EndIf
+  If (!_bAnimatingVR)
+    _bPlayerCollisionBeforeVR = Utility.GetIniBool("bDisablePlayerCollision:Havok")
+  EndIf
+  Utility.SetIniBool("bDisablePlayerCollision:Havok", POVModeVR != VRIK_TPP_FREE || AutoTFC)
   float afScaleBody = Game.GetPlayer().GetScale()
   ;float afScaleVR = VRIK.VrikGetSetting("bodySize")
   If (ScaleVRBody)
@@ -1523,34 +1564,56 @@ Function ApplyConfigsVRIK(bool abEnabled)
   VRIK.VrikSetSetting("lockHmdSpeed", _fLockHmdSpeed)
   ; Other Configs
   _bAnimatingVR = true
+  _bRepositionVRIK = (POVModeVR == VRIK_FPP_HMD || POVModeVR == VRIK_FPP_FREE)
+  FastAlignVRIK()
+  SexLabUtil.SetActorMovement(Game.GetPlayer(), 2)
   _AudioCategoryFST.Mute()
   _AudioCategoryNPCFST.Mute()
 EndFunction
 
+Function FastAlignVRIK()
+  If (_bAnimatingVR && HasVRIK && (POVModeVR == VRIK_FPP_HMD || POVModeVR == VRIK_FPP_FREE))
+    VRIK.VrikSetSetting("lockHmdMinThreshold", 0)
+    VRIK.VrikSetSetting("lockHmdMaxThreshold", 0)
+    VRIK.VrikSetSetting("lockHmdSpeed", 1000000)
+    _fVRFastAlignUntil = Utility.GetCurrentRealTime() + 0.15
+    RegisterForSingleUpdate(0.15)
+  EndIf
+EndFunction
+
+Event OnUpdate()
+  If (!_bAnimatingVR || _fVRFastAlignUntil <= 0.0)
+    return
+  EndIf
+  float remaining = _fVRFastAlignUntil - Utility.GetCurrentRealTime()
+  If (remaining > 0.0)
+    RegisterForSingleUpdate(remaining)
+    return
+  EndIf
+  _fVRFastAlignUntil = 0.0
+  VRIK.VrikSetSetting("lockHmdMinThreshold", _fLockHmdDistance)
+  VRIK.VrikSetSetting("lockHmdMaxThreshold", _fLockHmdTolerance)
+  VRIK.VrikSetSetting("lockHmdSpeed", _fLockHmdSpeed)
+EndEvent
+
 int Function UpdatePositioningVRIK(int VRIKRestoreInTicks)
-  If ((!_bAnimatingVR) || (POVModeVR != VRIK_FPP_FREE))
+  If ((!_bAnimatingVR) || (POVModeVR != VRIK_FPP_HMD && POVModeVR != VRIK_FPP_FREE))
     return 0
   EndIf
-  Actor PlayerRef = Game.GetPlayer()
-  VRIK.VrikSetSetting("lockRotationAngle", PlayerRef.GetAngleZ())
-  VRIK.VrikSetSetting("lockPositionX", PlayerRef.X)
-  VRIK.VrikSetSetting("lockPositionY", PlayerRef.Y)
-  VRIK.VrikSetSetting("lockPositionZ", PlayerRef.Z)
-  VRIK.VrikSetSetting("lockPosition", 2)
-  VRIK.VrikSetSetting("rotateHmdToBodySeconds", 1.5)
-  VRIK.VrikSetSetting("lockHmdToBody", 1) ;temp override
-  If (VRIKRestoreInTicks < 3)
-    VRIKRestoreInTicks = 3 ; t=1.5s
+  If (!_bRepositionVRIK)
+    return VRIKRestoreInTicks
   EndIf
-  return VRIKRestoreInTicks
+  _bRepositionVRIK = false
+  VRIK.VrikSetSetting("rotateHmdToBodySeconds", 1.5)
+  VRIK.VrikSetSetting("lockHmdToBody", 1)
+  return 3
 EndFunction
 
 Function RestoreHmdVRIK()
-  If ((!_bAnimatingVR) || (POVModeVR != VRIK_FPP_FREE))
+  If ((!_bAnimatingVR) || (POVModeVR != VRIK_FPP_HMD && POVModeVR != VRIK_FPP_FREE))
     return
   EndIf
-  VRIK.VrikSetSetting("lockHmdToBody", 2)
-  VRIK.VrikSetSetting("lockPosition", 0)
+  VRIK.VrikSetSetting("lockHmdToBody", 1)
 EndFunction
 
 Function DoWhiteOutEfffect(int aiOrgasms)
