@@ -1442,13 +1442,16 @@ Function RefreshConfigsVRIK(bool abOverrideConfig=false, int aiPOVMode=-1, \
   If (VR_1st_HMD || VR_1st_FREE)
     _bLockHeight = true
     _iLockHmdToBody = 1
-    _bTrackHead = false
+    _bTrackHead = TrackHead
     _fDistHideHead = DistanceHideHead
     _fLockHmdDistance = LockHmdDistance
     _fLockHmdTolerance = LockHmdTolerance
     _fLockHmdSpeed = LockHmdSpeed
     If (VR_1st_HMD)
       _iTrackHands = TrackHands
+      If (_iTrackHands == 0)
+        _iTrackHands = 1
+      EndIf
     Else
       _iTrackHands = 0
     EndIf
